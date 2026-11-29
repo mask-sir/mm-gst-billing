@@ -32,6 +32,11 @@ function columnsFor(invoice, totals) {
 const toWinAnsi = t => String(t ?? '').replace(/₹/g, 'Rs.').normalize('NFKD').replace(/[^\x00-\xFF]/g, '?');
 const pdfEscape = s => toWinAnsi(s).replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
 const approxWidth = (t, size, f = 0.5) => toWinAnsi(t).length * size * f;
+// Real character widths of the built-in Helvetica / Helvetica-Bold fonts (1/1000 em, ASCII 32–126), so right-aligned
+// and centred text lines up exactly. Other characters count as 556.
+const HELV = '278,278,355,556,556,889,667,191,333,333,389,584,278,333,278,278,556,556,556,556,556,556,556,556,556,556,278,278,584,584,584,556,1015,667,667,722,722,667,611,778,722,278,500,667,556,833,722,778,667,778,722,667,611,722,667,944,667,667,611,278,278,278,469,556,333,556,556,500,556,556,278,556,556,222,222,500,222,833,556,556,556,556,333,500,278,556,500,722,500,500,500,334,260,334,584'.split(',').map(Number);
+const HELV_BOLD = '278,333,474,556,556,889,722,238,333,333,389,584,278,333,278,278,556,556,556,556,556,556,556,556,556,556,333,333,584,584,584,611,975,722,722,722,722,667,611,778,722,278,556,722,611,833,722,778,667,778,722,667,611,722,667,944,667,667,611,333,278,333,584,556,333,556,611,556,611,556,333,611,611,278,278,556,278,889,611,611,611,611,389,556,333,611,556,778,556,556,500,389,280,389,584'.split(',').map(Number);
+const textWidth = (t, size, bold = false) => { const table = bold ? HELV_BOLD : HELV; let w = 0; for (const ch of toWinAnsi(t)) { const c = ch.charCodeAt(0); w += c >= 32 && c <= 126 ? table[c - 32] : 556; } return w * size / 1000; };
 function wrap(text, size, maxWidth, f = 0.5) {
   const lines = [];
   for (const para of toWinAnsi(text).split(/\n/)) {
@@ -46,8 +51,8 @@ class Pages {
   constructor() { this.pages = [{ ops: [], y: TOP }]; }
   get p() { return this.pages[this.pages.length - 1]; }
   text(t, x, y, size = 9, bold = false) { if (t === '' || t == null) return; this.p.ops.push(`BT /${bold ? 'F2' : 'F1'} ${size} Tf 1 0 0 1 ${x.toFixed(2)} ${y.toFixed(2)} Tm (${pdfEscape(t)}) Tj ET`); }
-  right(t, rx, y, size = 9, bold = false) { this.text(t, rx - approxWidth(t, size, bold ? 0.63 : 0.55), y, size, bold); }
-  center(t, cx, y, size = 9, bold = false) { this.text(t, cx - approxWidth(t, size, bold ? 0.56 : 0.5) / 2, y, size, bold); }
+  right(t, rx, y, size = 9, bold = false) { this.text(t, rx - textWidth(t, size, bold), y, size, bold); }
+  center(t, cx, y, size = 9, bold = false) { this.text(t, cx - textWidth(t, size, bold) / 2, y, size, bold); }
   line(x1, y1, x2, y2, w = 0.75) { this.p.ops.push(`${w} w ${x1.toFixed(2)} ${y1.toFixed(2)} m ${x2.toFixed(2)} ${y2.toFixed(2)} l S`); }
   fill(x, y, w, h, grey = 0.93) { this.p.ops.push(`q ${grey} g ${x} ${y} ${w} ${h} re f Q`); }
   ensure(h, onNew) { if (this.p.y - h < BOTTOM) { this.pages.push({ ops: [], y: TOP }); onNew?.(); return true; } return false; }
@@ -75,11 +80,9 @@ function letterhead(ps, inv, totals) {
   ps.line(M, ps.p.y, M + CW, ps.p.y, 0.6); ps.p.y -= 13;
   ps.text('Bill to:', M, ps.p.y, 8, true); ps.p.y -= 12;
   ps.text(inv.customer?.name || '', M, ps.p.y, 10, true); ps.p.y -= 12;
-  const extra = [];
-  if (inv.customer?.address) extra.push(inv.customer.address);
-  if (inv.customer?.phone) extra.push(`Mobile: ${inv.customer.phone}`);
-  if (inv.customer?.gstin) extra.push(`GSTIN: ${inv.customer.gstin}`);
-  for (const line of extra) for (const w of wrap(line, 8.5, CW)) { ps.text(w, M, ps.p.y, 8.5); ps.p.y -= 11; }
+  if (inv.customer?.address) for (const w of wrap(inv.customer.address, 8.5, CW)) { ps.text(w, M, ps.p.y, 8.5); ps.p.y -= 11; }
+  if (inv.customer?.phone) { ps.p.y -= 1; ps.text('Mobile:', M, ps.p.y, 9); ps.text(inv.customer.phone, M + 34, ps.p.y, 10.5, true); ps.p.y -= 13; }
+  if (inv.customer?.gstin) { ps.text(`GSTIN: ${inv.customer.gstin}`, M, ps.p.y, 8.5); ps.p.y -= 11; }
   ps.p.y -= 4;
 }
 function tableHeader(ps, cols) {
@@ -88,15 +91,19 @@ function tableHeader(ps, cols) {
   ps.p.y -= 6; ps.line(M, ps.p.y, M + CW, ps.p.y, 0.8); ps.p.y -= 12;
 }
 function itemRow(ps, cols, it, sl) {
-  const itemCol = cols[1], lines = wrap(it.model, 8, itemCol.w - 4), sub = it.imei ? [`IMEI: ${it.imei}`] : [];
-  const h = Math.max(15, lines.length * 10 + sub.length * 9 + 5);
+  const itemCol = cols[1], lines = wrap(it.model, 8, itemCol.w - 4), sub = it.imei ? [it.imei] : [];
+  const h = Math.max(15, lines.length * 10 + sub.length * 11 + 5);
   ps.ensure(h, () => tableHeader(ps, cols));
   const y = ps.p.y, v = {
     sl: String(sl), hsn: it.hsn, qty: String(it.quantity), rate: format(it.price), disc: format(it.discount), taxp: `${it.taxRate}%`,
     net: format(it.net), cgst: format(it.cgst), sgst: format(it.sgst), igst: format(it.igst), total: format(it.lineTotal)
   };
   for (const c of cols) {
-    if (c.key === 'item') { lines.forEach((l, i) => ps.text(l, c.x + 2, y - i * 10, 8)); sub.forEach((l, i) => ps.text(l, c.x + 2, y - lines.length * 10 - i * 9, 7)); continue; }
+    if (c.key === 'item') {
+      lines.forEach((l, i) => ps.text(l, c.x + 2, y - i * 10, 8));
+      sub.forEach((imei, i) => { const iy = y - lines.length * 10 - 1 - i * 11; ps.text('IMEI:', c.x + 2, iy, 7.5); ps.text(imei, c.x + 22, iy, 9, true); });
+      continue;
+    }
     c.right ? ps.right(v[c.key], c.x + c.w - 2, y, 8, c.key === 'total') : ps.text(v[c.key], c.x + 2, y, 8);
   }
   ps.p.y -= h; ps.line(M, ps.p.y + 9, M + CW, ps.p.y + 9, 0.2);
@@ -131,8 +138,8 @@ export function makeInvoicePdf(inv, { signature = null } = {}) {
   const rates = {};
   totals.items.forEach(it => { const r = rates[it.taxRate] ||= { net: 0, tax: 0 }; r.net += it.net; r.tax += it.tax; });
   const summaryRows = inv.noGst ? 0 : Object.keys(rates).length;
-  ps.ensure(150 + summaryRows * 11);
-  const top = ps.p.y, boxR = M + CW, boxL = boxR - 200;
+  ps.ensure(165 + summaryRows * 11);
+  const top = ps.p.y, boxR = M + CW, boxW = 220, boxL = boxR - boxW, pad = 8;
   let ly = top;
   if (!inv.noGst) {
     ps.text('GST summary', M, top, 8, true);
@@ -155,20 +162,27 @@ export function makeInvoicePdf(inv, { signature = null } = {}) {
     if (totals.discount > 0) rows.push(['Discount given', totals.discount]);
   }
   if (Math.abs(totals.roundOff) > 0.004) rows.push(['Round off', totals.roundOff]);
-  for (const [label, val] of rows) { ps.text(label, boxL, ry, 9); ps.right(`${val < 0 ? '-' : ''}${format(Math.abs(val))}`, boxR, ry, 9); ry -= 13; }
-  ps.line(boxL, ry + 6, boxR, ry + 6, 0.7); ry -= 8;
-  ps.text('Grand Total', boxL, ry, 12, true); ps.right(`Rs. ${format(totals.grandTotal)}`, boxR, ry, 12, true); ry -= 15;
-  const status = paymentStatus(inv);
-  if (status !== 'cancelled') {
-    const paid = totals.financeAmount > 0 ? [['Down payment', totals.downPayment], [`Finance (${inv.finance.name})`, totals.financeAmount]] : [['Received', totals.received]];
-    for (const [label, val] of paid) { ps.text(label, boxL, ry, 8.5); ps.right(format(val), boxR, ry, 8.5); ry -= 11; }
-    if (totals.balance > 0.004) { ps.text('Balance due', boxL, ry, 8.5, true); ps.right(format(totals.balance), boxR, ry, 8.5, true); ry -= 11; }
+  // Totals panel: a box with the amounts, and the grand total on a shaded band.
+  for (const [label, val] of rows) { ps.text(label, boxL + pad, ry, 9); ps.right(`${val < 0 ? '-' : ''}${format(Math.abs(val))}`, boxR - pad, ry, 9); ry -= 14; }
+  const bandH = 24, bandTop = rows.length ? ry + 10 : top + 9, bandBase = bandTop - 16;
+  ps.fill(boxL, +(bandTop - bandH).toFixed(2), boxW, bandH, 0.9);
+  ps.line(boxL, bandTop, boxR, bandTop, 1); ps.line(boxL, bandTop - bandH, boxR, bandTop - bandH, 1);
+  ps.text('GRAND TOTAL', boxL + pad, bandBase, 10, true); ps.right(`Rs. ${format(totals.grandTotal)}`, boxR - pad, bandBase, 13, true);
+  let boxBottom = bandTop - bandH; ry = boxBottom - 13;
+  if (paymentStatus(inv) !== 'cancelled') {
+    // Finance bills show the down payment and the finance company's part; any unpaid amount shows as balance due.
+    const after = totals.financeAmount > 0 ? [['Down payment', totals.downPayment], [`Finance (${inv.finance.name})`, totals.financeAmount]] : [];
+    if (totals.balance > 0.004) after.push(['Balance due', totals.balance, true]);
+    for (const [label, val, bold] of after) { ps.text(label, boxL + pad, ry, 8.5, bold); ps.right(format(val), boxR - pad, ry, 8.5, bold); boxBottom = ry - 5; ry -= 12; }
   }
+  const boxTop = rows.length ? top + 11 : bandTop;
+  ps.p.ops.push(`q 0.8 w ${boxL} ${boxBottom.toFixed(2)} ${boxW} ${(boxTop - boxBottom).toFixed(2)} re S Q`);
+  ry = boxBottom - 4;
   ps.p.y = Math.min(ly, ry) - 10;
   for (const l of wrap(numberToWords(totals.grandTotal), 9, CW)) { ps.text(l, M, ps.p.y, 9, true); ps.p.y -= 12; }
   if (inv.notes) narrationBox(ps, inv.notes);
   if (inv.bankDetails) { ps.p.y -= 2; for (const l of wrap(`Bank: ${inv.bankDetails}`, 8, CW)) { ps.text(l, M, ps.p.y, 8); ps.p.y -= 10; } }
-  const signSpace = signature ? 32 : 0; // extra height for the signature image
+  const signSpace = signature ? 18 : 0; // extra height for the signature image
   ps.p.y -= 6; ps.ensure(80 + signSpace);
   ps.line(M, ps.p.y + 4, M + CW, ps.p.y + 4, 0.6); ps.p.y -= 8;
   const terms = [inv.terms, 'Certified that the particulars given above are true and correct.'].filter(Boolean).join(' ');
@@ -176,8 +190,8 @@ export function makeInvoicePdf(inv, { signature = null } = {}) {
   const signY = Math.max(BOTTOM + 10, ps.p.y - 24 - signSpace);
   ps.right(`For ${inv.businessName}`, M + CW, signY + 40 + signSpace, 9, true);
   if (signature) {
-    // Fit inside 160 x 52 pt between "For …" and "Authorised Signatory", right-aligned, sitting on the label.
-    const scale = Math.min(160 / signature.w, 52 / signature.h), w = signature.w * scale, h = signature.h * scale;
+    // Fit inside 120 x 38 pt between "For …" and "Authorised Signatory", right-aligned, sitting on the label.
+    const scale = Math.min(120 / signature.w, 38 / signature.h), w = signature.w * scale, h = signature.h * scale;
     ps.p.ops.push(`q ${w.toFixed(2)} 0 0 ${h.toFixed(2)} ${(M + CW - w).toFixed(2)} ${(signY + 11).toFixed(2)} cm /Sig Do Q`);
   }
   ps.right('Authorised Signatory', M + CW, signY, 8);
