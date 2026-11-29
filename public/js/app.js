@@ -413,9 +413,9 @@ function duplicateInvoice(inv) {
 function openInvoice(inv) { editing = inv; setForm(inv); show('billing'); setStatus(''); }
 
 /* ---------- invoice preview (also what Print prints) ---------- */
-// "Received" on the bill, or the down payment and the finance company's part for a financed bill.
+// Under the grand total: the down payment and the finance company's part for a financed bill (nothing otherwise).
 function receivedRows(inv, t) {
-  return t.financeAmount > 0 ? [['Down payment', t.downPayment], [`Finance (${inv.finance.name})`, t.financeAmount]] : [['Received', t.received]];
+  return t.financeAmount > 0 ? [['Down payment', t.downPayment], [`Finance (${inv.finance.name})`, t.financeAmount]] : [];
 }
 function renderPreview() {
   if (!$('itemRows').children.length) return;
@@ -433,7 +433,7 @@ function renderPreview() {
   $('narrationCount').textContent = len > NARRATION_MAX * 0.8 ? `${len} / ${NARRATION_MAX}` : '';
   const g = !inv.noGst; // GST bill (main shop) or plain bill (second shop)
   const taxCells = it => g ? `<td class="num">${it.taxRate}%</td><td class="num">${format(it.net)}</td>${t.inter ? `<td class="num">${format(it.igst)}</td>` : `<td class="num">${format(it.cgst)}</td><td class="num">${format(it.sgst)}</td>`}` : '';
-  const rows = t.items.map((it, i) => `<tr><td>${i + 1}</td><td>${esc(it.model)}${it.imei ? `<br><small>IMEI: ${esc(it.imei)}</small>` : ''}</td>${g ? `<td>${esc(it.hsn)}</td>` : ''}<td class="num">${it.quantity}</td><td class="num">${format(it.price)}</td>${t.discount ? `<td class="num">${format(it.discount)}</td>` : ''}${taxCells(it)}<td class="num"><strong>${format(it.lineTotal)}</strong></td></tr>`).join('');
+  const rows = t.items.map((it, i) => `<tr><td>${i + 1}</td><td>${esc(it.model)}${it.imei ? `<div class="imei">IMEI: <strong>${esc(it.imei)}</strong></div>` : ''}</td>${g ? `<td>${esc(it.hsn)}</td>` : ''}<td class="num">${it.quantity}</td><td class="num">${format(it.price)}</td>${t.discount ? `<td class="num">${format(it.discount)}</td>` : ''}${taxCells(it)}<td class="num"><strong>${format(it.lineTotal)}</strong></td></tr>`).join('');
   const roundRow = Math.abs(t.roundOff) > 0.004 ? [['Round off', t.roundOff]] : [];
   const sumRows = g ? [['Taxable amount', t.net], ...(t.inter ? [['IGST', t.igst]] : [['CGST', t.cgst], ['SGST', t.sgst]]), ...(t.discount ? [['Discount given', t.discount]] : []), ...roundRow]
     : [...(t.discount ? [['Amount', t.total + t.discount], ['Less discount', -t.discount]] : []), ...roundRow];
@@ -443,7 +443,7 @@ function renderPreview() {
     <div class="invoice-title">${g ? 'TAX INVOICE' : 'INVOICE'}${inv.status === 'cancelled' ? ' <span class="stamp">CANCELLED</span>' : ''}${g ? '<small>Original for Recipient</small>' : ''}</div>
     ${g ? `<div class="gst-row"><span><strong>GSTIN: ${esc(inv.gstin)}</strong></span><span>State: ${esc(inv.state)} &nbsp; Code: ${esc(inv.stateCode)}</span></div>` : ''}
     <section class="invoice-meta"><span><strong>Invoice No: ${esc(inv.invoiceNo)}</strong>${g ? `<br>Place of supply: ${pos}` : ''}</span><span class="r"><strong>Date: ${dateForDisplay(inv.date)}</strong><br>Payment: ${esc(paymentLabel(inv))}</span></section>
-    <section class="customer"><small>Bill to</small><br><strong>${esc(inv.customer.name) || '&nbsp;'}</strong>${inv.customer.address ? `<br>${esc(inv.customer.address)}` : ''}${inv.customer.phone ? `<br>Mobile: ${esc(inv.customer.phone)}` : ''}${inv.customer.gstin ? `<br>GSTIN: ${esc(inv.customer.gstin)}` : ''}</section>
+    <section class="customer"><small>Bill to</small><br><strong>${esc(inv.customer.name) || '&nbsp;'}</strong>${inv.customer.address ? `<br>${esc(inv.customer.address)}` : ''}${inv.customer.phone ? `<div class="cust-phone">Mobile: <strong>${esc(inv.customer.phone)}</strong></div>` : ''}${inv.customer.gstin ? `<br>GSTIN: ${esc(inv.customer.gstin)}` : ''}</section>
     <div class="table-scroll"><table class="item-table"><thead><tr><th>Sl</th><th>Item</th>${g ? '<th>HSN</th>' : ''}<th class="num">Qty</th><th class="num">Rate</th>${t.discount ? '<th class="num">Disc</th>' : ''}${g ? `<th class="num">GST</th><th class="num">Taxable</th>${t.inter ? '<th class="num">IGST</th>' : '<th class="num">CGST</th><th class="num">SGST</th>'}` : ''}<th class="num">Total</th></tr></thead><tbody>${rows}</tbody>
     <tfoot><tr><td></td><td><strong>Total</strong></td>${g ? '<td></td>' : ''}<td class="num">${t.qty}</td><td></td>${t.discount ? `<td class="num">${format(t.discount)}</td>` : ''}${g ? `<td></td><td class="num">${format(t.net)}</td>${t.inter ? `<td class="num">${format(t.igst)}</td>` : `<td class="num">${format(t.cgst)}</td><td class="num">${format(t.sgst)}</td>`}` : ''}<td class="num"><strong>${format(t.total)}</strong></td></tr></tfoot></table></div>
     <div class="summary"><table>${sumRows.map(([l, v]) => `<tr><td>${l}</td><td>${v < 0 ? '-' : ''}${format(Math.abs(v))}</td></tr>`).join('')}<tr class="grand"><td>Grand Total</td><td>₹${format(t.grandTotal)}</td></tr>
