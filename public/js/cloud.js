@@ -45,7 +45,8 @@ export class Cloud {
     // Inside the Android app the default popup/redirect helpers don't exist, so use plain IndexedDB persistence there.
     this.auth = isNative ? authMod.initializeAuth(app, { persistence: authMod.indexedDBLocalPersistence }) : authMod.getAuth(app);
     let localCache;
-    try { localCache = fsMod.persistentLocalCache({ tabManager: fsMod.persistentMultipleTabManager() }); } catch { localCache = undefined; }
+    // Unlimited size: the bills kept on this device are what lets each start read only the changes (see CloudStore).
+    try { localCache = fsMod.persistentLocalCache({ tabManager: fsMod.persistentMultipleTabManager(), cacheSizeBytes: fsMod.CACHE_SIZE_UNLIMITED }); } catch { localCache = undefined; }
     this.db = fsMod.initializeFirestore(app, { ignoreUndefinedProperties: true, ...(localCache ? { localCache } : {}) });
     // For development with `firebase emulators:start`: add  emulators: { host: '127.0.0.1' }  to the config.
     if (this.config.emulators) {
@@ -151,12 +152,29 @@ export class Cloud {
   }
 }
 
-/* ---------- the synced data store (same interface as LocalStore) ---------- */
+/* ---------- the synced data store (same interface as LocalStore) ----------
+   Bills sync "changes only", to keep Firestore reads low (the free plan allows 50,000 a day):
+   - Every bill this version writes carries `syncedAt`, the server time of its last change.
+   - A device downloads all bills once and keeps them in Firestore's on-device cache. Every later start reads them
+     from that cache (no reads charged) and asks the server only for bills with `syncedAt` after the newest it has.
+   - Older app versions (e.g. a laptop that wasn't updated) write bills without `syncedAt`. To still catch those, each
+     start also fetches, once, the bills whose `updatedAt` is from about the last sync onwards (1 day of margin) and
+     keeps those without `syncedAt`. Usually only a handful of reads.
+   - Bills are never hard-deleted: restoring a backup replaces a removed bill with a small "deleted" record, which
+     syncs like any other change. */
+const billSyncKey = shopId => `mm-bill-sync:${shopId}`;
+function readBillSync(shopId) { try { return JSON.parse(localStorage.getItem(billSyncKey(shopId)) || 'null'); } catch { return null; } }
+function writeBillSync(shopId, value) { try { localStorage.setItem(billSyncKey(shopId), JSON.stringify(value)); } catch { /* ignore */ } }
+const millisOf = ts => (ts && typeof ts.toMillis === 'function' ? ts.toMillis() : 0);
+const OLD_VERSION_MARGIN = 24 * 60 * 60 * 1000; // allows for clocks that are a little off
+
 export class CloudStore {
   constructor(state, onChange, cloud, onShop, onSync) {
     Object.assign(this, { state, onChange, cloud, onShop, onSync });
     this.kind = 'cloud'; this.fb = cloud.fb; this.db = cloud.db; this.shopId = cloud.shopId; this.where = 'in your Google-synced shop';
     this.unsubs = []; this.pending = { invoices: false }; this.fromCache = {};
+    this.bills = new Map(); this.cursor = 0; this.complete = false;
+    this.stats = { source: '', fromDevice: 0, fromServer: 0, changes: 0, oldVersion: 0 }; // how this start got its bills
   }
   ref(...path) { return this.fb.doc(this.db, 'shops', this.shopId, ...path); }
   col(name) { return this.fb.collection(this.db, 'shops', this.shopId, name); }
@@ -173,11 +191,7 @@ export class CloudStore {
       this.onSync(anyPending ? 'syncing' : anyCache && !navigator.onLine ? 'offline' : 'synced');
     };
     this.unsubs.push(onSnapshot(this.ref(), { includeMetadataChanges: true }, snap => { this.shop = { id: snap.id, ...snap.data() }; this.onShop(this.shop, snap.metadata.fromCache || snap.metadata.hasPendingWrites); mark('shop'); }, fail));
-    this.unsubs.push(onSnapshot(this.col('invoices'), { includeMetadataChanges: true }, snap => {
-      track('invoices', snap);
-      this.state.invoices = snap.docs.map(d => migrateInvoice({ ...d.data(), id: d.id })).filter(Boolean).sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-      this.onChange('invoices'); mark('invoices');
-    }, fail));
+    this.startBills(track, mark, fail);
     this.unsubs.push(onSnapshot(this.col('products'), { includeMetadataChanges: true }, snap => {
       track('products', snap);
       this.state.products = snap.docs.map(d => cleanProduct({ ...d.data(), id: d.id })).filter(Boolean);
@@ -187,6 +201,85 @@ export class CloudStore {
     this.unsubs.push(onSnapshot(this.ref('meta', 'counters'), snap => { this.state.counters = snap.data()?.counters || {}; mark('counters'); }, fail));
     return whenReady;
   }
+
+  /* ---------- bills: kept on the device, only the changes fetched ---------- */
+  async startBills(track, mark, fail) {
+    const sync = readBillSync(this.shopId);
+    try { await this.loadBills(sync); } catch (error) { fail(error); return; }
+    this.publishBills(); mark('invoices');
+    if (this.destroyed) return;
+    this.listenBills(track, fail, sync);
+  }
+  async loadBills(sync) {
+    const { getDocsFromCache, getDocsFromServer } = this.fb, col = this.col('invoices');
+    const take = snap => { this.bills = new Map(); this.cursor = 0; snap.docs.forEach(d => this.addBill(d)); return this.bills.size; };
+    if (sync) {
+      // This device already has the bills: read them from the on-device cache (free).
+      try {
+        const n = take(await getDocsFromCache(col));
+        if (n >= (Number(sync.count) || 0)) { this.cursor = Math.max(this.cursor, Number(sync.cursor) || 0); this.complete = true; this.stats.source = 'device'; this.stats.fromDevice = n; return; }
+      } catch { /* no usable cache: download below */ }
+    }
+    // First start on this device: download every bill once.
+    try {
+      this.stats.fromServer = take(await getDocsFromServer(col)); this.stats.source = 'server';
+      this.complete = true; this.saveBillSync();
+    } catch {
+      // Offline on the first start: show what the cache has; everything is downloaded once online (downloadAllBills).
+      try { this.stats.fromDevice = take(await getDocsFromCache(col)); } catch { this.bills = new Map(); }
+      this.stats.source = 'device (offline)'; this.cursor = 0;
+    }
+  }
+  // A bill document from Firestore: keep it, or drop it if it is a "deleted" record.
+  addBill(d) {
+    const data = d.data(), inv = data.deleted ? null : migrateInvoice({ ...data, id: d.id });
+    if (inv) this.bills.set(d.id, inv); else this.bills.delete(d.id);
+    const at = millisOf(data.syncedAt);
+    if (at > this.cursor && !d.metadata.hasPendingWrites) this.cursor = at;
+  }
+  listenBills(track, fail, sync) {
+    const { onSnapshot, query, where, Timestamp } = this.fb, col = this.col('invoices');
+    // 1) Bills written by this version since the newest one this device has.
+    this.unsubs.push(onSnapshot(query(col, where('syncedAt', '>', Timestamp.fromMillis(this.cursor))), { includeMetadataChanges: true }, snap => {
+      track('invoices', snap);
+      let any = false;
+      for (const change of snap.docChanges()) {
+        if (change.type === 'removed') continue; // only means "no longer matches the query"
+        this.addBill(change.doc); any = true; if (!snap.metadata.fromCache) this.stats.changes++;
+      }
+      if (!snap.metadata.fromCache && !snap.metadata.hasPendingWrites) { if (this.complete) this.saveBillSync(); else this.downloadAllBills(); }
+      if (any) this.publishBills();
+    }, fail));
+    // 2) Once per start: bills written by older app versions (no syncedAt), changed since about the last sync.
+    //    Asked from the server only, since the cache could still hold bills that an older version's restore deleted.
+    if (sync) {
+      const since = new Date(Math.min(Date.now(), Number(sync.wall) || Date.now()) - OLD_VERSION_MARGIN).toISOString();
+      this.fb.getDocsFromServer(query(col, where('updatedAt', '>=', since))).then(snap => {
+        let any = false;
+        for (const d of snap.docs) if (d.data().syncedAt === undefined && !d.data().deleted) { this.addBill(d); any = true; this.stats.oldVersion++; }
+        if (any && !this.destroyed) { this.saveBillSync(); this.publishBills(); }
+      }).catch(() => { /* offline: checked again on the next start */ });
+    }
+  }
+  // After a first start that happened offline: once online, download every bill once.
+  async downloadAllBills() {
+    if (this.downloading || this.destroyed) return;
+    this.downloading = true;
+    try {
+      const snap = await this.fb.getDocsFromServer(this.col('invoices'));
+      this.bills = new Map(); this.cursor = 0; snap.docs.forEach(d => this.addBill(d));
+      this.stats.fromServer = this.bills.size; this.stats.source = 'server';
+      this.complete = true; this.saveBillSync(); this.publishBills();
+    } catch { /* try again on the next update from the server */ } finally { this.downloading = false; }
+  }
+  saveBillSync() { if (this.complete) writeBillSync(this.shopId, { cursor: this.cursor, count: this.bills.size, wall: Date.now() }); }
+  publishBills() {
+    this.state.invoices = [...this.bills.values()].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+    this.onChange('invoices');
+  }
+  // Show a bill this device just wrote straight away (the server copy arrives through the listener afterwards).
+  keepBill(invoice) { const inv = migrateInvoice(invoice); if (inv) this.bills.set(inv.id, inv); Promise.resolve().then(() => this.publishBills()); }
+  billDoc(invoice) { return { ...invoice, syncedAt: this.fb.serverTimestamp() }; }
 
   async createInvoice(invoice) {
     const { runTransaction, doc } = this.fb;
@@ -200,14 +293,16 @@ export class CloudStore {
       const counter = nextCounter(counters, this.state.invoices, year, shop, profile);
       saved = { ...invoice, id, invoiceNo: formatInvoiceNo(shop, year, counter), createdAt: now, updatedAt: now, createdBy: (this.cloud.user?.email || '').toLowerCase() };
       tx.set(countersRef, { counters: { ...counters, [counterKey(profile, year)]: counter } });
-      tx.set(invRef, saved);
+      tx.set(invRef, this.billDoc(saved));
     });
+    this.keepBill(saved);
     return saved;
   }
   async updateInvoice(invoice) {
     const saved = { ...invoice, updatedAt: new Date().toISOString(), updatedBy: (this.cloud.user?.email || '').toLowerCase() };
     // Don't await the server: offline edits are queued by Firestore and sent when the connection is back.
-    this.fb.setDoc(this.fb.doc(this.col('invoices'), saved.id), saved).catch(e => this.onSync('error', e));
+    this.fb.setDoc(this.fb.doc(this.col('invoices'), saved.id), this.billDoc(saved)).catch(e => this.onSync('error', e));
+    this.keepBill(saved);
     return saved;
   }
   async saveProduct(product) {
@@ -226,29 +321,36 @@ export class CloudStore {
     }
   }
   async replaceAll({ invoices, products, settings, counters }) {
-    const { doc } = this.fb, ops = [];
-    this.state.invoices.forEach(i => ops.push(b => b.delete(doc(this.col('invoices'), i.id))));
+    const { doc } = this.fb, ops = [], keep = new Set(invoices.map(i => i.id)), now = new Date().toISOString();
+    // Every bill on the server (not just the ones this device has seen) that isn't in the backup becomes a small
+    // "deleted" record, not a hard delete, so the other devices learn about it too.
+    let existing = this.state.invoices.map(i => i.id);
+    try { existing = (await this.fb.getDocsFromServer(this.col('invoices'))).docs.filter(d => !d.data().deleted).map(d => d.id); } catch { /* offline: the bills this device has */ }
+    existing.filter(id => !keep.has(id)).forEach(id => ops.push(b => b.set(doc(this.col('invoices'), id), { deleted: true, updatedAt: now, syncedAt: this.fb.serverTimestamp() })));
     this.state.products.forEach(p => ops.push(b => b.delete(doc(this.col('products'), p.id))));
-    invoices.forEach(i => ops.push(b => b.set(doc(this.col('invoices'), i.id), i)));
+    invoices.forEach(i => ops.push(b => b.set(doc(this.col('invoices'), i.id), this.billDoc(i))));
     products.forEach(p => ops.push(b => b.set(doc(this.col('products'), p.id), p)));
     ops.push(b => b.set(this.ref('meta', 'settings'), settings));
     ops.push(b => b.set(this.ref('meta', 'counters'), { counters }));
     await this.writeInChunks(ops);
+    this.bills = new Map(invoices.map(i => [i.id, migrateInvoice(i)]).filter(([, i]) => i));
+    this.publishBills();
   }
   // Copy bills made while signed out (or before this update) into the shared shop. Bills already in the
   // cloud are skipped; a different bill that happens to reuse an existing number gets a "-B" suffix.
   async importLocal(local) {
     const { doc } = this.fb, ops = [];
     const byNo = new Map(this.state.invoices.map(i => [i.invoiceNo, i])), ids = new Set(this.state.invoices.map(i => i.id));
-    let added = 0, skipped = 0, renamed = 0;
+    let skipped = 0, renamed = 0; const added = [];
     for (const inv of local.invoices) {
       const existing = byNo.get(inv.invoiceNo);
       if (existing && existing.customer.name === inv.customer.name && existing.date === inv.date) { skipped++; continue; }
       let copy = { ...inv };
       if (existing) { let n = 0, no; do { no = `${inv.invoiceNo}-${String.fromCharCode(66 + n++)}`; } while (byNo.has(no)); copy.invoiceNo = no; renamed++; }
       if (ids.has(copy.id)) copy.id = `inv_${uid()}`;
-      byNo.set(copy.invoiceNo, copy); ids.add(copy.id); added++;
-      ops.push(b => b.set(doc(this.col('invoices'), copy.id), copy));
+      byNo.set(copy.invoiceNo, copy); ids.add(copy.id);
+      ops.push(b => b.set(doc(this.col('invoices'), copy.id), this.billDoc(copy)));
+      added.push(copy);
     }
     const productNames = new Set(this.state.products.map(p => p.name.toLowerCase()));
     local.products.filter(p => !productNames.has(p.name.toLowerCase())).forEach(p => ops.push(b => b.set(doc(this.col('products'), p.id), p)));
@@ -257,7 +359,8 @@ export class CloudStore {
     for (const [y, c] of Object.entries(local.counters || {})) merged[y] = Math.max(Number(merged[y]) || 0, Number(c) || 0);
     ops.push(b => b.set(this.ref('meta', 'counters'), { counters: merged }));
     await this.writeInChunks(ops);
-    return { added, skipped, renamed };
+    added.forEach(i => this.keepBill(i));
+    return { added: added.length, skipped, renamed };
   }
-  destroy() { this.unsubs.forEach(u => { try { u(); } catch { /* ignore */ } }); this.unsubs = []; }
+  destroy() { this.destroyed = true; this.unsubs.forEach(u => { try { u(); } catch { /* ignore */ } }); this.unsubs = []; }
 }

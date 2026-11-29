@@ -75,6 +75,8 @@ Sync uses Google Firebase. The free "Spark" plan is plenty for a shop.
 - **Offline**: synced bills stay available offline, and edits and payments made offline sync when the internet is back. Creating a *new* bill needs a moment of internet, so that two devices can never get the same invoice number.
 - **Existing bills**: the first time you sign in on a device that already has bills, the app offers to copy them into the synced shop. Duplicates are skipped.
 - While signed out, the app works exactly as before and saves bills only on that device.
+- **Reads are kept low (free plan)**: each device downloads all bills once and keeps them on the device. Each later start reads them from the device and fetches only bills that are new or changed since its last sync (`public/js/cloud.js` → `CloudStore`). That keeps the shop well inside Firebase's free 50,000 reads a day, even with many thousands of bills. Restoring a backup marks removed bills as deleted rather than erasing them, so the other devices pick up the change too.
+- **Keep every device updated.** Bills saved by an older version (before 2.4.0, e.g. a laptop whose copy wasn't updated) are still picked up when the app starts, but only from about a day before the last sync. A backup restored on an older version can leave deleted bills showing on updated devices.
 
 ## Releasing an update
 
