@@ -97,7 +97,7 @@
               <div class="card-head"><h3><span data-icon="box" data-size="18"></span>Items</h3><span class="count" id="itemCount"></span></div>
               <div id="itemRows"></div>
               <button type="button" class="add-line" id="addItem"><span data-icon="plus" data-size="18"></span>Add item</button>
-              <p class="hint"><span class="gst-only">Prices include GST. </span>Type an item name or scan its barcode to fill it in.</p>
+              <p class="hint"><span class="gst-only">Prices include GST. </span>Type an item name or scan its barcode to fill it in.<span class="scan-only"> Tap the scan button next to IMEI to read it from the box with the camera.</span></p>
             </section>
 
             <section class="form-card">
@@ -333,7 +333,7 @@
       <div class="sheet-body">
         <div class="form-grid">
           <label class="wide">Name<input id="pName" maxlength="150" placeholder="e.g. Redmi 13 5G 8+128"></label>
-          <label>Item no. / barcode<span class="req">Auto, or scan</span><input id="pItemNo" maxlength="40" autocapitalize="characters" spellcheck="false"></label>
+          <label>Item no. / barcode<span class="req">Auto, or scan</span><span class="field-with-btn"><input id="pItemNo" maxlength="40" autocapitalize="characters" spellcheck="false"><button type="button" class="scan-btn" id="pScan" aria-label="Scan the barcode with the camera" title="Scan barcode" hidden><span data-icon="scan"></span></button></span></label>
           <label><span>Price<span class="gst-only"> incl. GST</span></span><input id="pPrice" type="number" min="0" step="0.01" inputmode="decimal"></label>
           <label class="gst-only">HSN<input id="pHsn" maxlength="20" placeholder="85171300"></label>
           <label class="gst-only">GST<select id="pTax"></select></label>
