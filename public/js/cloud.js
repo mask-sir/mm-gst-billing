@@ -12,7 +12,7 @@
 // staff sign in with their own Google accounts (Settings → Cloud sync → Staff).
 import { migrateInvoice, cleanProduct, cleanSettings, financialYear, formatInvoiceNo, nextCounter, deviceLabel, getDeviceId, uid, profileOf, profileSettings, counterKey } from './util.js';
 
-export const MAX_DEVICES = 3;
+export const MAX_DEVICES = 5; // keep in step with limitsOk() in firestore.rules
 export const MAX_STAFF = 4;
 const SDK = 'https://www.gstatic.com/firebasejs/11.10.0';
 const isNative = Boolean(window.Capacitor?.isNativePlatform?.());
@@ -125,12 +125,18 @@ export class Cloud {
   /* ---------- device slots ---------- */
   async registerDevice() {
     const { doc, runTransaction } = this.fb, ref = doc(this.db, 'shops', this.shopId);
-    await runTransaction(this.db, async tx => {
+    let others = 0;
+    try { await runTransaction(this.db, async tx => {
       const snap = await tx.get(ref), devices = { ...(snap.data()?.devices || {}) }, now = new Date().toISOString();
+      others = Object.keys(devices).filter(id => id !== this.deviceId).length;
       if (!devices[this.deviceId] && Object.keys(devices).length >= MAX_DEVICES) throw new DeviceLimitError(Object.entries(devices).map(([id, d]) => ({ id, ...d })));
       devices[this.deviceId] = { name: devices[this.deviceId]?.name || deviceLabel(), email: (this.user.email || '').toLowerCase(), addedAt: devices[this.deviceId]?.addedAt || now, lastSeen: now };
       tx.update(ref, { devices });
-    });
+    }); } catch (error) {
+      // Firebase refuses a 4th or 5th device while it still has the old 3-device rules: say how to fix that.
+      if (error?.code === 'permission-denied' && others >= 3) throw new Error(`This shop is already open on ${others} devices, and the Firebase rules still allow only 3. The shop owner needs to publish the new rules once (README → "Changing the device limit"), or remove a device in Settings.`);
+      throw error;
+    }
   }
   async removeDevice(id) {
     const { doc, updateDoc, deleteField } = this.fb;

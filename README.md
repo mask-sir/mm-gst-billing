@@ -1,7 +1,7 @@
 # MM GST Billing
 
 GST billing software for MM Mobiles. It runs in a browser, as a desktop app (`npm start`) and as an Android app (Capacitor).
-Sign in with Google to keep bills in sync live on up to **3 devices** (phones and computers) at the same time.
+Sign in with Google to keep bills in sync live on up to **5 devices** (phones and computers) at the same time.
 
 ## Features
 
@@ -25,7 +25,7 @@ Sign in with Google to keep bills in sync live on up to **3 devices** (phones an
 - **Products**: price, HSN, GST rate and optional stock. Bills fill these in as you type, and stock goes down on each sale
 - **Dashboard and reports**: today's and this month's sales, GST, dues, GST by rate, HSN summary, payment modes, and CSV export for your accountant (GSTR-1)
 - **Backup and restore** to a JSON file
-- **Google sign-in and sync** for up to 3 devices, with staff accounts and offline support (details below)
+- **Google sign-in and sync** for up to 5 devices, with staff accounts and offline support (details below)
 
 ## Run it
 
@@ -47,7 +47,7 @@ Sync uses Google Firebase. The free "Spark" plan is plenty for a shop.
    ```js
    window.MM_FIREBASE_CONFIG = { apiKey: '...', authDomain: '...', projectId: '...', storageBucket: '...', messagingSenderId: '...', appId: '...' };
    ```
-5. Install the security rules. They make sure only your shop's accounts can read your bills, and they enforce the 3-device limit:
+5. Install the security rules. They make sure only your shop's accounts can read your bills, and they enforce the 5-device limit:
    ```bash
    npm install -g firebase-tools
    ```
@@ -70,14 +70,25 @@ Sync uses Google Firebase. The free "Spark" plan is plenty for a shop.
 
 ### How sync works
 
-- Sign in with the **same Google account** on up to 3 devices. Each device shows a **Synced** badge, and a bill saved on one device appears on the others within a second or two.
-- **Staff**: the owner can add staff Gmail addresses (Settings → Sign-in, sync & staff; on a phone: Menu → Sign-in, sync & staff). Staff sign in with their own Google account and work in the owner's shop. They count toward the 3-device limit.
+- Sign in with the **same Google account** on up to 5 devices. Each device shows a **Synced** badge, and a bill saved on one device appears on the others within a second or two.
+- **Staff**: the owner can add staff Gmail addresses (Settings → Sign-in, sync & staff; on a phone: Menu → Sign-in, sync & staff). Staff sign in with their own Google account and work in the owner's shop. They count toward the 5-device limit.
 - **Device limit**: a 4th device is asked to remove one of the others first. You can see and remove devices from Settings. A removed device is signed out right away. Signing out frees that device's slot.
 - **Offline**: synced bills stay available offline, and edits and payments made offline sync when the internet is back. Creating a *new* bill needs a moment of internet, so that two devices can never get the same invoice number.
 - **Existing bills**: the first time you sign in on a device that already has bills, the app offers to copy them into the synced shop. Duplicates are skipped.
 - While signed out, the app works exactly as before and saves bills only on that device.
 - **Reads are kept low (free plan)**: each device downloads all bills once and keeps them on the device. Each later start reads them from the device and fetches only bills that are new or changed since its last sync (`public/js/cloud.js` → `CloudStore`). That keeps the shop well inside Firebase's free 50,000 reads a day, even with many thousands of bills. Restoring a backup marks removed bills as deleted rather than erasing them, so the other devices pick up the change too.
 - **Keep every device updated.** Bills saved by an older version (before 2.4.0, e.g. a laptop whose copy wasn't updated) are still picked up when the app starts, but only from about a day before the last sync. A backup restored on an older version can leave deleted bills showing on updated devices.
+
+### Changing the device limit
+
+The shop can be open on **5 devices** at once, with up to 4 staff accounts. The limit is in two places that must match: `MAX_DEVICES` / `MAX_STAFF` in `public/js/cloud.js`, and `limitsOk()` in `firestore.rules`. The rules are enforced by Firebase itself, so after changing them, publish them once from the shop PC:
+
+```bash
+git pull
+firebase deploy --only firestore:rules
+```
+
+You can also paste the contents of `firestore.rules` into Firebase console → Firestore Database → **Rules** → **Publish**. Publish the rules before (or together with) the app update. Until then, a 4th device is refused with a message saying the rules still allow only 3.
 
 ## Releasing an update
 
@@ -162,5 +173,5 @@ Then add `emulators: { host: '127.0.0.1' }` to the config object in `public/fire
 | `.github/workflows/release-apk.yml` | Builds, signs and attaches the APK when a release is published |
 | `.github/workflows/check.yml` | Runs the tests and builds the Android app on every pull request |
 | `test/` | Tests (`npm test`) |
-| `firestore.rules` | Cloud security rules (shop access, 3-device limit) |
+| `firestore.rules` | Cloud security rules (shop access, 5-device limit) |
 | `server.js` | Local server for `npm start` |
