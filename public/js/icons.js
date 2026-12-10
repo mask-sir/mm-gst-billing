@@ -34,6 +34,7 @@ const PATHS = {
   percent: '<path d="M19 5 5 19"/><circle cx="7" cy="7" r="2.5"/><circle cx="17" cy="17" r="2.5"/>',
   close: '<path d="M6 6l12 12M18 6 6 18"/>',
   check: '<path d="M5 12.5l4.5 4.5L19 7"/>',
+  scan: '<path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16"/><path d="M7.5 9v6M10.5 9v6M13.5 9v6M16.5 9v6"/>',
   barcode: '<path d="M4 5v14M7.5 5v14M10.5 5v14M14 5v14M16.5 5v14M20 5v14"/>',
   download: '<path d="M12 4v11M7 10l5 5 5-5M4 20h16"/>',
   rupee: '<path d="M7 4h11M7 8.5h11M8 4h2.5a4.5 4.5 0 0 1 0 9H7l7.5 7"/>'

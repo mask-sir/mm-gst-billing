@@ -9,6 +9,7 @@ import { Cloud, CloudStore, MAX_DEVICES, MAX_STAFF, friendlyError } from './clou
 import { makeInvoicePdf, makeLabelsPdf, saveFile, invoiceFilename } from './pdf.js';
 import { signatureFromFile, signatureForPdf } from './signature.js';
 import { icon, fillIcons } from './icons.js';
+import { canScan, scanBarcode, imeiFrom, luhnOk, IMEI_FORMATS, ITEM_FORMATS } from './scanner.js';
 import { APP_VERSION } from './version.js';
 import { findUpdate, downloadAndInstall, openInstaller, removeDownloadedApk, plainNotes, isNativeApp, RELEASES_PAGE } from './update.js';
 
@@ -36,6 +37,7 @@ const myInvoices = () => S().invoices.filter(ofActive);
 const myProducts = () => S().products.filter(ofActive);
 
 fillIcons();
+document.body.classList.toggle('can-scan', canScan());
 const isPhone = () => window.matchMedia('(max-width: 899px)').matches;
 const initials = name => (String(name).match(/\b[A-Za-z0-9]/g) || ['?']).slice(0, 2).join('').toUpperCase();
 const SHOP_COLORS = { main: '#0a6f65', second: '#4338ca' };
@@ -177,23 +179,55 @@ function createItemRow(item = {}) {
       <label><span>Price<span class="gst-only"> incl. GST</span></span><input class="it-price" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0.00" value="${item.price ?? ''}"></label>
       <label>Discount ₹<input class="it-disc" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0" value="${item.discount || ''}"></label>
       <label class="gst-only">GST<select class="it-tax">${GST_RATES.map(r => `<option value="${r}" ${r === tax ? 'selected' : ''}>${r}%</option>`).join('')}</select></label>
-      <label class="it-imei-l">IMEI / serial<input class="it-imei" inputmode="numeric" maxlength="15" placeholder="15 digits" value="${esc(item.imei || '')}"></label>
+      <label class="it-imei-l">IMEI / serial<span class="field-with-btn"><input class="it-imei" inputmode="numeric" maxlength="15" placeholder="15 digits" value="${esc(item.imei || '')}">${canScan() ? `<button type="button" class="scan-btn" aria-label="Scan IMEI with the camera" title="Scan IMEI">${icon('scan', 20)}</button>` : ''}</span><small class="it-warn" hidden></small></label>
       <label class="gst-only">HSN<input class="it-hsn" maxlength="20" value="${esc(item.hsn ?? ITEM_DEFAULTS.hsn)}"></label>
     </div>
     <div class="it-foot">Amount <span class="it-total"></span></div>
     <button type="button" class="remove-item" aria-label="Remove item" title="Remove item">${icon('trash', 17)}</button>`;
   row.querySelector('.remove-item').addEventListener('click', () => { row.remove(); updateRemoveButtons(); changed(); });
+  row.querySelector('.scan-btn')?.addEventListener('click', () => scanImeiInto(row));
   wireProductAutocomplete(row);
   return row;
+}
+/* ---------- IMEI: camera scan (Android app), and warnings for a mistyped or already-sold IMEI ---------- */
+async function scanImeiInto(row) {
+  const btn = row.querySelector('.scan-btn'); btn.disabled = true;
+  try {
+    const text = await scanBarcode({ formats: IMEI_FORMATS, onStatus: message => toast(message) });
+    if (text === null) return; // closed without scanning
+    const plain = text.trim(), imei = imeiFrom(plain) || (/^\d{15}$/.test(plain) ? plain : null);
+    if (!imei) { toast(`That barcode (${plain.length > 24 ? `${plain.slice(0, 24)}…` : plain}) is not an IMEI. Scan the barcode marked IMEI on the box.`, 'error'); return; }
+    row.querySelector('.it-imei').value = imei; changed();
+    const sold = imeiIndex().get(imei);
+    if (sold) toast(`IMEI ${imei} is already on bill ${sold.invoiceNo} (${dateForDisplay(sold.date)}). Check before saving.`, 'error');
+    else toast(`IMEI ${imei} added.`);
+  } catch (error) { toast(`Could not scan: ${error.message || error}`, 'error'); }
+  finally { btn.disabled = false; }
+}
+// IMEIs on other saved bills (not cancelled, not the bill being edited), so the same phone isn't billed twice.
+function imeiIndex() {
+  const map = new Map();
+  for (const inv of S().invoices) {
+    if (inv.status === 'cancelled' || inv.id === editing?.id) continue;
+    for (const it of inv.items || []) if (it.imei) map.set(it.imei, inv);
+  }
+  return map;
 }
 function updateRemoveButtons() { const rows = [...$('itemRows').children]; rows.forEach(r => { r.querySelector('.remove-item').disabled = rows.length <= 1; }); }
 // Row numbers, each row's amount, and the item count.
 function updateItemRowsUI() {
-  const rows = [...$('itemRows').children];
+  const rows = [...$('itemRows').children], imeiOf = r => r.querySelector('.it-imei').value.replace(/\D/g, '');
+  const sold = rows.some(r => imeiOf(r).length === 15) ? imeiIndex() : new Map();
   rows.forEach((r, i) => {
     r.querySelector('.it-no').textContent = i + 1;
     const line = calcItem({ price: Number(r.querySelector('.it-price').value) || 0, quantity: Math.floor(Number(r.querySelector('.it-qty').value) || 0), discount: Number(r.querySelector('.it-disc').value) || 0, taxRate: 0 });
     r.querySelector('.it-total').textContent = money(line.lineTotal);
+    // Not blocking: some shops write a serial number here, and old bills may have other numbers.
+    const imei = imeiOf(r), other = imei.length === 15 && sold.get(imei), warn = r.querySelector('.it-warn');
+    const msg = imei.length !== 15 ? '' : !luhnOk(imei) ? 'Check this IMEI: a digit looks wrong.'
+      : rows.filter(x => imeiOf(x) === imei).length > 1 ? 'This IMEI is on another row too.'
+      : other ? `Already sold on ${other.invoiceNo} (${dateForDisplay(other.date)}).` : '';
+    warn.textContent = msg; warn.hidden = !msg;
   });
   const named = rows.filter(r => r.querySelector('.it-model').value.trim()).length;
   $('itemCount').textContent = named ? `${named} item${named === 1 ? '' : 's'}` : '';
@@ -701,6 +735,18 @@ function resetProductForm() {
   $('pItemNo').placeholder = `Auto: ${nextItemNo(S().products, activeProfile())}`; productBarcodePreview();
 }
 $('pItemNo').addEventListener('input', productBarcodePreview);
+$('pScan').hidden = !canScan();
+$('pScan').addEventListener('click', async () => {
+  $('pScan').disabled = true;
+  try {
+    const text = await scanBarcode({ formats: ITEM_FORMATS, onStatus: message => { $('productStatus').textContent = message; } });
+    if (text === null) return;
+    const value = cleanItemNo(text.trim());
+    if (!value) { $('productStatus').textContent = 'That barcode has spaces or symbols an item number can\'t have. Type the number instead.'; return; }
+    $('pItemNo').value = value; $('productStatus').textContent = ''; productBarcodePreview(); $('pPrice').focus();
+  } catch (error) { $('productStatus').textContent = `Could not scan: ${error.message || error}`; }
+  finally { $('pScan').disabled = false; }
+});
 $('pItemNo').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); $('pPrice').focus(); } }); // a scanner's Enter should not save yet
 $('productForm').addEventListener('submit', async e => {
   e.preventDefault();

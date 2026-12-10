@@ -239,6 +239,13 @@ label>.req{position:absolute;top:1px;right:0;max-width:60%;overflow:hidden;text-
 .it-grid .it-imei-l{grid-column:span 2}
 .it-foot{display:flex;justify-content:flex-end;align-items:baseline;gap:8px;margin-top:8px;color:var(--muted);font-size:12.5px}
 .it-total{color:var(--ink);font-size:15px;font-weight:700;font-variant-numeric:tabular-nums}
+/* camera scan button next to a field (Android app) */
+.field-with-btn{display:flex;align-items:center;gap:6px}
+.field-with-btn input{flex:1;min-width:0}
+.scan-btn{flex-shrink:0;width:42px;height:42px;min-height:42px;padding:0;background:var(--accent-soft);color:var(--accent);border-color:#b7e1da}
+.scan-btn:hover:not(:disabled){background:#d4ede9;border-color:var(--accent)}
+.it-warn{color:var(--danger);font-size:11.5px;font-weight:600}
+body:not(.can-scan) .scan-only{display:none}
 .remove-item{position:absolute;top:10px;right:10px;width:34px;height:34px;min-height:34px;padding:0;background:#fff;color:var(--danger);border-color:#f3d5d2}
 .remove-item:hover:not(:disabled){background:var(--danger-soft);border-color:#fda29b}
 .remove-item:disabled{opacity:.3}

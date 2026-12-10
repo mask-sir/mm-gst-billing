@@ -17,6 +17,7 @@ Sign in with Google to keep bills in sync live on up to **3 devices** (phones an
 - **Automatic invoice numbers** per financial year (e.g. `MMM-26-27/00001`). Never duplicated, even when two devices save at the same moment
 - **PDF, print and WhatsApp**: A4 tax-invoice PDF, print view, and a WhatsApp message with the bill summary
 - **Second shop without GST** (e.g. MAX MOBILES): switch it on in Settings → Second shop. Switch shops by tapping the shop name at the top left. Each shop has its own bills, customers, products, reports and invoice numbers (e.g. `MAX-26-27/00001`). Second-shop bills have no GSTIN, HSN or GST. Second-shop products have a **dealer price code** (A, B, ABC…), a short code for the dealer price. It shows in the product list, billing suggestions and labels, and never on bills.
+- **IMEI scanning (Android app)**: tap the scan button next to *IMEI / serial* on a bill and point the camera at the barcode marked IMEI on the phone's box. It uses Google's barcode scanner, which comes with Google Play services. The first time, the phone may download it, which takes a few seconds and needs internet. Only a real IMEI (15 digits with a correct check digit) is accepted, so the box's product code or serial number is refused with a message. The bill warns, without blocking, when an IMEI looks mistyped, is on two rows, or was already sold on another bill. The item pop-up has the same scan button to read a box's barcode into the item number. In the web version, a USB barcode scanner works in the same boxes.
 - **Item numbers and barcodes**: every product gets an item number, which is also its barcode (Code 128). Numbers are automatic (main shop 100001…, second shop 200001…), or type or scan the barcode already on the box. **Print barcode labels** makes a PDF for A4 sticker sheets with 24 labels (3 × 8, 63.5 × 33.9 mm), with copies, one-per-stock-item, and a start position for part-used sheets. Scanning an item number into a bill's item box fills in the product; in product search, it opens the product Both shops sync together. Update the app on every device before using it: older versions don't know about the second shop
 - **Signature**: upload your signature in Settings (a transparent PNG, or a photo on white paper). It's printed above "Authorised Signatory" on bills and PDFs, and syncs to every signed-in device
 - **Bills**: search by number, customer, phone, item or IMEI; filter by date and paid/due/cancelled; edit, copy, cancel or restore a bill
@@ -152,6 +153,7 @@ Then add `emulators: { host: '127.0.0.1' }` to the config object in `public/fire
 | `public/index.html`, `public/styles.css` | Screens and styles |
 | `public/js/app.js` | Screens, billing form, reports, sign-in flow |
 | `public/js/util.js` | GST maths, invoice numbering, data clean-up and migration |
+| `public/js/scanner.js` | Camera barcode scanning in the Android app, IMEI checks |
 | `public/js/icons.js` | Line icons used by the screens |
 | `public/js/pdf.js` | Invoice PDF (no library, works offline) |
 | `public/js/store-local.js` | Saving on this device (server `data/`, Android storage, or browser storage) |

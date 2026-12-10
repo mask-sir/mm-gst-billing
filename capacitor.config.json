@@ -10,13 +10,16 @@
       "@capacitor/preferences",
       "@capacitor/filesystem",
       "@capacitor-community/file-opener",
-      "@capacitor-firebase/authentication"
+      "@capacitor-firebase/authentication",
+      "@capacitor-mlkit/barcode-scanning"
     ]
   },
   "plugins": {
     "FirebaseAuthentication": {
       "skipNativeAuth": true,
-      "providers": ["google.com"]
+      "providers": [
+        "google.com"
+      ]
     }
   }
 }
